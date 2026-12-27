@@ -37,11 +37,16 @@ On macOS or Linux, use `python3 -m venv .venv` and `.venv/bin/python` instead.
 
 ### A-1. Audit findings that would distort a churn model most
 
-_To be written._
+One of the most important Audit finding is Duplicates. Proof - audit_report.csv has  exact_duplicate_rows 30, key_duplicate_rows_after_exact 20. Problems faced due to it is that some subscribers would count twice, and the 20 outdated rows carry old charges
+
+Another important audit finding is Missing or impossible tenure. Audit_report.csv has missing_tenure_months 90, tenure_out_of_range 6
+Customers who have been with the company for a long time are less likely to leave. So, if their tenure is missing or incorrect, we might miss an important factor that helps us understand why customers leave.
+
+Third important finding is Missing or negative charges. Audit_report.csv has missing_monthly_charges_inr 60, monthly_charges_not_positive 8. Charges are one of the most important factors for a customer's leaving or not leaving. So if charges are missing or negative, the model loses the relationship between price and churn.
 
 ### A-2. Trade-off: imputation of monthly_charges_inr
 
-_To be written._
+Using the overall global median would have increased the error by around INR 136.90 per subscriber, while using the overall mean would have increased it by approximately INR 144.13 per subscriber. Plan median is worse for a plan with very few subscribers.
 
 ---
 
