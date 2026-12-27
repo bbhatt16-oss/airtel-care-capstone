@@ -3,7 +3,7 @@ import os
 
 import pandas as pd
 
-from schema_check import is_missing
+from schema_check import MISSING, is_missing
 
 
 def count_missing(column):
@@ -50,6 +50,62 @@ def audit(raw, plans):
     return pd.DataFrame([(name, int(value)) for name, value in checks], columns=["check", "value"])
 
 
+# ---------------------------------------------------------------------------
+# Task 5: cleaning. Each step takes a DataFrame, works on a COPY and returns it,
+# so running the whole pipeline twice gives exactly the same result.
+# ---------------------------------------------------------------------------
+
+def step1_trim(df):
+    """Trim every column and collapse repeated inner spaces ("Asha   Rao" -> "Asha Rao")."""
+    df = df.copy()
+    df = df.apply(lambda col: col.str.strip().str.replace(r"\s+", " ", regex=True))
+    return df
+
+
+def step2_mark_missing(df):
+    """Turn "", NA, null and None into a real missing value (except in cancellation_reason)."""
+    df = df.copy()
+    for col in df.columns:
+        if col == "cancellation_reason":
+            continue                      # an empty reason is legitimate: the subscriber did not cancel
+        df[col] = df[col].where(~df[col].isin(MISSING))   # keep real values, blank out placeholders
+    return df
+
+
+def step3_standardise(df):
+    """Make spellings consistent: name, phone, contract, city."""
+    df = df.copy()
+    df["name"] = df["name"].str.title()
+    df["phone"] = df["phone"].str.replace(r"\D", "", regex=True).str[-10:]   # digits only, last 10
+    df["contract"] = df["contract"].str.lower().str.replace(" ", "-").replace("mnth-to-month", "month-to-month")
+    df["city"] = df["city"].str.title()
+    return df
+
+
+def step4_dedupe(df):
+    """Drop exact copies, then keep only the latest row per subscriber_id. Returns (df, exact, stale)."""
+    df = df.copy()
+    before = len(df)
+    df = df.drop_duplicates()
+    exact_dropped = before - len(df)
+
+    before = len(df)
+    # newest row last (stable sort keeps file order on a tie), then keep the last row per subscriber
+    df = df.sort_values("last_updated", kind="stable").drop_duplicates("subscriber_id", keep="last")
+    stale_dropped = before - len(df)
+    return df, exact_dropped, stale_dropped
+
+
+def clean_subscribers(raw):
+    """Run the cleaning steps in order. More steps are added in rounds 2 and 3."""
+    df = step1_trim(raw)
+    df = step2_mark_missing(df)
+    df = step3_standardise(df)
+    df, exact_dropped, stale_dropped = step4_dedupe(df)
+    log = {"exact_duplicates_dropped": exact_dropped, "stale_key_duplicates_dropped": stale_dropped}
+    return df, log
+
+
 def main():
     raw = pd.read_csv("data/raw_subscribers.csv", dtype=str, keep_default_na=False)
     plans = pd.read_csv("data/plans.csv", dtype=str, keep_default_na=False)
@@ -58,6 +114,12 @@ def main():
     report = audit(raw, plans)
     report.to_csv("outputs/audit_report.csv", index=False)
     print(report.to_string(index=False))
+
+    # Round 1 self-check (targets: 30, 20, 2400 rows, 3 contracts, 8 cities, phones all 10 digits)
+    clean, log = clean_subscribers(raw)
+    print("\n", log, "| rows:", len(clean))
+    print("contracts:", sorted(clean["contract"].dropna().unique()))
+    print("cities:", clean["city"].nunique(), "| phone lengths:", clean["phone"].str.len().unique())
 
 
 if __name__ == "__main__":
