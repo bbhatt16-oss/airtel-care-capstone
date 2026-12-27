@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import random
 from collections import Counter
 
 import pandas as pd
@@ -244,6 +245,24 @@ def validation_report(raw, clean):
     return pd.DataFrame(rows, columns=["stage", "field", "rule", "violations"])
 
 
+def imputation_experiment(subscribers):
+    """Task 6: hide 200 known charges, fill them three ways, and measure the error in rupees."""
+    known = subscribers[~subscribers["monthly_charges_inr_imputed"]].sort_values("subscriber_id").reset_index(drop=True)
+    rng = random.Random(7)
+    hidden = rng.sample(range(len(known)), 200)              # the 200 rows whose charge we pretend not to know
+    test = known.loc[hidden]
+    rest = known.drop(index=hidden)                          # imputation may only learn from these rows
+
+    truth = test["monthly_charges_inr"]
+    guesses = {
+        "global_mean": rest["monthly_charges_inr"].mean(),
+        "global_median": rest["monthly_charges_inr"].median(),
+        "plan_median": test["plan_id"].map(rest.groupby("plan_id")["monthly_charges_inr"].median()),
+    }
+    rows = [(name, round(float((truth - guess).abs().mean()), 2)) for name, guess in guesses.items()]
+    return pd.DataFrame(rows, columns=["strategy", "mae_inr"])
+
+
 def sha256_of(path):
     with open(path, "rb") as f:
         return hashlib.sha256(f.read()).hexdigest()
@@ -287,9 +306,14 @@ def main():
     # Task 4 (second half): validation report, raw and clean stages
     validation_report(raw, subscribers).to_csv("outputs/validation_report.csv", index=False)
 
+    # Task 6: cost of the imputation choice
+    experiment = imputation_experiment(subscribers)
+    experiment.to_csv("outputs/imputation_experiment.csv", index=False)
+
     for key, value in log.items():
         print(f"{key:32} {value}")
     print("hashes equal:", hashes[0] == hashes[1])
+    print(experiment.to_string(index=False))
 
 
 SUBSCRIBERS_OUT = "data/clean/subscribers.csv"

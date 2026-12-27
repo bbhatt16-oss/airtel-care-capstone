@@ -2,7 +2,46 @@
 
 An AI/ML capstone project for Airtel customer care.
 
-> **Status:** Environment setup is complete. Data, modelling and app sections are added as the project progresses (see [Progress Log](#progress-log)).
+> **Status:** Part A (ingest, validate, clean) is complete. Parts B to E are added as the project progresses (see [Progress Log](#progress-log)).
+>
+> All data is synthetic, produced by `generate_data.py`. No real Airtel subscriber, ticket, plan or policy is used.
+
+---
+
+## How to run
+
+Run every command from the repository root, in this order, on a clean clone. Everything runs offline.
+
+```powershell
+# 1. Create the environment and install the pinned packages
+py -3.14 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+
+# 2. Generate the raw data (prints: 2450 3582 8 30 16 40 14)
+.\.venv\Scripts\python.exe generate_data.py
+
+# 3. Part A: ingest the tickets -> outputs/ingest_report.json
+.\.venv\Scripts\python.exe part_a_ingest.py
+
+# 4. Part A: audit, validate and clean -> data/clean/*.csv and
+#    outputs/audit_report.csv, validation_report.csv, rejected_rows.csv,
+#    clean_log.json, imputation_experiment.csv
+.\.venv\Scripts\python.exe part_a_clean.py
+```
+
+On macOS or Linux, use `python3 -m venv .venv` and `.venv/bin/python` instead.
+
+---
+
+## Part A answers
+
+### A-1. Audit findings that would distort a churn model most
+
+_To be written._
+
+### A-2. Trade-off: imputation of monthly_charges_inr
+
+_To be written._
 
 ---
 
@@ -240,3 +279,4 @@ _To be added: key metrics, charts and findings._
 | Date | Milestone |
 |---|---|
 | 2026-12-13 | Created project folders (`data/`, `outputs/`, `tests/`), set up the Python 3.14.11 virtual environment, installed and verified dependencies, and generated `requirements.txt`. |
+| 2026-12-27 | Part A complete: ticket ingest with retries and backoff, raw-data audit, schema validator, ten-step cleaning pipeline, and imputation experiment. All Part A outputs match the brief's reference values. |
