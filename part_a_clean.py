@@ -1,9 +1,14 @@
 """Part A, Tasks 3, 5 and 6: audit, clean and measure the subscriber data."""
+import hashlib
+import json
 import os
+from collections import Counter
 
 import pandas as pd
 
-from schema_check import MISSING, is_missing
+from mock_api import MockTicketAPI
+from part_a_ingest import fetch_all
+from schema_check import MISSING, SCHEMA, is_missing, validate_record
 
 
 def count_missing(column):
@@ -145,8 +150,34 @@ def step8_dates(df):
     return df
 
 
+def step9_billing(df):
+    """Flag rows whose total_billed_inr differs from tenure x charges. Totals are NOT changed."""
+    df = df.copy()
+    total = pd.to_numeric(df["total_billed_inr"], errors="coerce")
+    # Only compare where neither number was imputed: a filled-in value cannot prove a mismatch.
+    both_real = ~df["tenure_months_imputed"] & ~df["monthly_charges_inr_imputed"]
+    df["billing_mismatch"] = both_real & (total != df["tenure_months"] * df["monthly_charges_inr"])
+    return df
+
+
+CLEAN_COLUMNS = ["subscriber_id", "name", "phone", "city", "plan_id", "contract", "tenure_months",
+                 "monthly_charges_inr", "support_calls_30d", "autopay", "signup_date", "cancellation_reason",
+                 "retention_offer_declined", "churned", "tenure_months_imputed", "monthly_charges_inr_imputed",
+                 "support_calls_30d_imputed", "billing_mismatch", "signup_date_invalid"]
+INT_COLUMNS = ["tenure_months", "support_calls_30d", "retention_offer_declined", "churned"]
+
+
+def step10_finalise(df):
+    """Sort, cast whole-number columns to int (30, not 30.0) and keep the 19 columns in order."""
+    df = df.copy()
+    for col in INT_COLUMNS:
+        df[col] = df[col].astype(int)
+    df = df.sort_values("subscriber_id").reset_index(drop=True)
+    return df[CLEAN_COLUMNS]
+
+
 def clean_subscribers(raw, plans):
-    """Run the cleaning steps in order. Steps 9-10 are added in round 3."""
+    """Run the ten cleaning steps in order."""
     df = step1_trim(raw)
     df = step2_mark_missing(df)
     df = step3_standardise(df)
@@ -155,6 +186,8 @@ def clean_subscribers(raw, plans):
     df = step6_numbers(df)
     df = step7_impute(df)
     df = step8_dates(df)
+    df = step9_billing(df)
+    df = step10_finalise(df)
     log = {
         "exact_duplicates_dropped": exact_dropped,
         "stale_key_duplicates_dropped": stale_dropped,
@@ -162,27 +195,104 @@ def clean_subscribers(raw, plans):
         "imputed_tenure_months": int(df["tenure_months_imputed"].sum()),
         "imputed_monthly_charges_inr": int(df["monthly_charges_inr_imputed"].sum()),
         "imputed_support_calls_30d": int(df["support_calls_30d_imputed"].sum()),
+        "billing_mismatch_flagged": int(df["billing_mismatch"].sum()),
         "signup_date_invalid_flagged": int(df["signup_date_invalid"].sum()),
     }
     return df, log, rejected
 
 
+def clean_tickets(subscribers):
+    """Fetch tickets (Task 2), drop repeats and tickets of subscribers who were removed."""
+    rows, _ = fetch_all(MockTicketAPI(), sleep=lambda s: None)
+    tickets = pd.DataFrame(rows).drop_duplicates("ticket_id")
+    known = tickets["subscriber_id"].isin(subscribers["subscriber_id"])
+    rejected = pd.DataFrame({"entity": "ticket", "record_id": tickets.loc[~known, "ticket_id"],
+                             "reason": "orphan_subscriber"})
+    tickets = tickets[known].sort_values("ticket_id")
+    tickets["created_at"] = pd.to_datetime(tickets["created_at"])
+    return tickets[TICKET_COLUMNS], rejected
+
+
+TICKET_COLUMNS = ["ticket_id", "subscriber_id", "created_at", "category", "channel", "priority", "city",
+                  "agent_id", "resolution_hours", "text"]
+
+
+def clean_usage(subscribers):
+    """Drop usage rows of subscribers who are not in the clean table."""
+    usage = pd.read_csv("data/monthly_usage.csv", dtype=str, keep_default_na=False)
+    known = usage["subscriber_id"].isin(subscribers["subscriber_id"])
+    rejected = pd.DataFrame({"entity": "monthly_usage",
+                             "record_id": usage.loc[~known, "subscriber_id"] + "|" + usage.loc[~known, "month"],
+                             "reason": "orphan_subscriber"})
+    return usage[known], rejected
+
+
+def validation_report(raw, clean):
+    """Task 4: run the validator on every raw record and every cleaned record (as strings)."""
+    rows = []
+    for stage, df in [("raw", raw), ("clean", clean.astype(str))]:
+        counts = Counter()
+        bad_rows = 0
+        for record in df.to_dict("records"):
+            errors = validate_record(record, SCHEMA)
+            counts.update(errors)
+            if errors:
+                bad_rows += 1
+        for (field, rule), n in sorted(counts.items()):
+            rows.append((stage, field, rule, n))
+        rows.append((stage, "ALL", "rows_with_any_violation", bad_rows))
+    return pd.DataFrame(rows, columns=["stage", "field", "rule", "violations"])
+
+
+def sha256_of(path):
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
 def main():
     raw = pd.read_csv("data/raw_subscribers.csv", dtype=str, keep_default_na=False)
     plans = pd.read_csv("data/plans.csv", dtype=str, keep_default_na=False)
-
     os.makedirs("outputs", exist_ok=True)
-    report = audit(raw, plans)
-    report.to_csv("outputs/audit_report.csv", index=False)
-    print(report.to_string(index=False))
+    os.makedirs("data/clean", exist_ok=True)
 
-    # Self-check. Targets: exact 30, stale 20, rejected 12, imputed 96 / 68 / 25, invalid dates 18, rows 2388,
-    # and no missing numbers left.
-    clean, log, rejected = clean_subscribers(raw, plans)
+    # Task 3: audit
+    audit(raw, plans).to_csv("outputs/audit_report.csv", index=False)
+
+    # Task 5: clean twice and prove both runs write the identical file
+    hashes = []
+    for _ in range(2):
+        subscribers, log, rejected_subs = clean_subscribers(raw, plans)
+        subscribers.to_csv(SUBSCRIBERS_OUT, index=False)
+        hashes.append(sha256_of(SUBSCRIBERS_OUT))
+
+    tickets, rejected_tickets = clean_tickets(subscribers)
+    tickets.to_csv("data/clean/tickets.csv", index=False)
+    usage, rejected_usage = clean_usage(subscribers)
+    usage.to_csv("data/clean/monthly_usage.csv", index=False)
+
+    pd.concat([rejected_subs, rejected_tickets, rejected_usage]).to_csv("outputs/rejected_rows.csv", index=False)
+
+    log.update({
+        "subscribers_out": len(subscribers),
+        "tickets_out": len(tickets),
+        "usage_rows_out": len(usage),
+        "rejected_tickets": len(rejected_tickets),
+        "rejected_usage_rows": len(rejected_usage),
+        "sha256_run1": hashes[0],
+        "sha256_run2": hashes[1],
+    })
+    with open("outputs/clean_log.json", "w") as f:
+        json.dump(log, f, indent=2)
+
+    # Task 4 (second half): validation report, raw and clean stages
+    validation_report(raw, subscribers).to_csv("outputs/validation_report.csv", index=False)
+
     for key, value in log.items():
         print(f"{key:32} {value}")
-    print("rows:", len(clean), "| rejected reasons:", rejected["reason"].value_counts().to_dict())
-    print("missing numbers left:", clean[NUMERIC].isna().sum().to_dict())
+    print("hashes equal:", hashes[0] == hashes[1])
+
+
+SUBSCRIBERS_OUT = "data/clean/subscribers.csv"
 
 
 if __name__ == "__main__":
