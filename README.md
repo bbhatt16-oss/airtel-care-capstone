@@ -46,7 +46,7 @@ Third important finding is Missing or negative charges. Audit_report.csv has mis
 
 ### A-2. Trade-off: imputation of monthly_charges_inr
 
-Using the overall global median would have increased the error by around INR 136.90 per subscriber, while using the overall mean would have increased it by approximately INR 144.13 per subscriber. Plan median is worse for a plan with very few subscribers.
+The imputation used for monthly_charges_inr is the plan median, with its MAE of INR 50.25. Using the overall global median would have increased the error by around INR 136.90 per subscriber, while using the overall mean would have increased it by approximately INR 144.13 per subscriber. Plan median is worse for a plan with very few subscribers.
 
 ---
 
