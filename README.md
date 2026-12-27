@@ -66,9 +66,16 @@ _To be written._
 
 ## Project Overview
 
-- **Problem statement:** _To be added_
-- **Objective:** _To be added_
-- **Success metrics:** _To be added_
+- **Problem statement:** A telecom care and retention desk holds subscriber records, six months of data usage and three months of support tickets (all ending 31 October 2026) as raw, messy exports. Every number the team quotes is typed in by hand, nobody can trace how a figure was produced, and no design choice has a recorded cost.
+- **Objective:** Build one reproducible, offline pipeline that answers four questions in order:
+  1. Can the data be trusted, and how does it get in? (Part A)
+  2. Is the care service keeping its promise, and what does the evidence say? (Parts B and C)
+  3. Who is about to leave, and whom should the team call? (Part D)
+  4. Can an assistant answer from policy, refuse safely, and help the team prioritise? (Part E)
+- **Success metrics:**
+  - Every script runs top to bottom on a clean clone, offline.
+  - Every reported number is written by committed code into a committed file under `outputs/`, and matches the brief's reference values or bands.
+  - Every Part compares at least two alternatives on measured numbers, states the choice and its cost, and records it in the trade-off ledger.
 
 ---
 
