@@ -96,14 +96,75 @@ def step4_dedupe(df):
     return df, exact_dropped, stale_dropped
 
 
-def clean_subscribers(raw):
-    """Run the cleaning steps in order. More steps are added in rounds 2 and 3."""
+def step5_reject_bad_plans(df, plans):
+    """Remove rows whose plan_id is missing or not in plans.csv. Returns (df, rejected)."""
+    df = df.copy()
+    missing_plan = df["plan_id"].isna()
+    unknown_plan = ~missing_plan & ~df["plan_id"].isin(plans["plan_id"])
+
+    rejected = pd.concat([
+        pd.DataFrame({"entity": "subscriber", "record_id": df.loc[missing_plan, "subscriber_id"], "reason": "missing_plan_id"}),
+        pd.DataFrame({"entity": "subscriber", "record_id": df.loc[unknown_plan, "subscriber_id"], "reason": "unknown_plan_id"}),
+    ])
+    df = df[~missing_plan & ~unknown_plan]
+    return df, rejected
+
+
+NUMERIC = ["tenure_months", "monthly_charges_inr", "support_calls_30d"]
+
+
+def step6_numbers(df):
+    """Convert to numbers; impossible values become missing."""
+    df = df.copy()
+    for col in NUMERIC:
+        df[col] = pd.to_numeric(df[col], errors="coerce")          # bad text -> NaN
+    df.loc[~df["tenure_months"].between(1, 72), "tenure_months"] = None
+    df.loc[df["monthly_charges_inr"] <= 0, "monthly_charges_inr"] = None
+    return df
+
+
+def step7_impute(df):
+    """Fill missing numbers with a median, and flag which values were filled."""
+    df = df.copy()
+    for col in NUMERIC:
+        df[col + "_imputed"] = df[col].isna()
+
+    df["tenure_months"] = df["tenure_months"].fillna(df["tenure_months"].median())
+    df["support_calls_30d"] = df["support_calls_30d"].fillna(df["support_calls_30d"].median())
+    plan_median = df.groupby("plan_id")["monthly_charges_inr"].transform("median")
+    df["monthly_charges_inr"] = df["monthly_charges_inr"].fillna(plan_median)
+    return df
+
+
+def step8_dates(df):
+    """Parse signup_date to YYYY-MM-DD; unreadable dates become "" and are flagged."""
+    df = df.copy()
+    parsed = pd.to_datetime(df["signup_date"], errors="coerce")
+    df["signup_date_invalid"] = parsed.isna()
+    df["signup_date"] = parsed.dt.strftime("%Y-%m-%d").fillna("")
+    return df
+
+
+def clean_subscribers(raw, plans):
+    """Run the cleaning steps in order. Steps 9-10 are added in round 3."""
     df = step1_trim(raw)
     df = step2_mark_missing(df)
     df = step3_standardise(df)
     df, exact_dropped, stale_dropped = step4_dedupe(df)
-    log = {"exact_duplicates_dropped": exact_dropped, "stale_key_duplicates_dropped": stale_dropped}
-    return df, log
+    df, rejected = step5_reject_bad_plans(df, plans)
+    df = step6_numbers(df)
+    df = step7_impute(df)
+    df = step8_dates(df)
+    log = {
+        "exact_duplicates_dropped": exact_dropped,
+        "stale_key_duplicates_dropped": stale_dropped,
+        "rejected_subscribers": len(rejected),
+        "imputed_tenure_months": int(df["tenure_months_imputed"].sum()),
+        "imputed_monthly_charges_inr": int(df["monthly_charges_inr_imputed"].sum()),
+        "imputed_support_calls_30d": int(df["support_calls_30d_imputed"].sum()),
+        "signup_date_invalid_flagged": int(df["signup_date_invalid"].sum()),
+    }
+    return df, log, rejected
 
 
 def main():
@@ -115,11 +176,13 @@ def main():
     report.to_csv("outputs/audit_report.csv", index=False)
     print(report.to_string(index=False))
 
-    # Round 1 self-check (targets: 30, 20, 2400 rows, 3 contracts, 8 cities, phones all 10 digits)
-    clean, log = clean_subscribers(raw)
-    print("\n", log, "| rows:", len(clean))
-    print("contracts:", sorted(clean["contract"].dropna().unique()))
-    print("cities:", clean["city"].nunique(), "| phone lengths:", clean["phone"].str.len().unique())
+    # Self-check. Targets: exact 30, stale 20, rejected 12, imputed 96 / 68 / 25, invalid dates 18, rows 2388,
+    # and no missing numbers left.
+    clean, log, rejected = clean_subscribers(raw, plans)
+    for key, value in log.items():
+        print(f"{key:32} {value}")
+    print("rows:", len(clean), "| rejected reasons:", rejected["reason"].value_counts().to_dict())
+    print("missing numbers left:", clean[NUMERIC].isna().sum().to_dict())
 
 
 if __name__ == "__main__":
